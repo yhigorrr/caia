@@ -1,3 +1,3 @@
 """caia - one command to convert files between formats."""
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"

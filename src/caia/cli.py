@@ -128,9 +128,10 @@ def convert(recipe, in_path, out=None, outdir=None, passthrough=None):
     os.makedirs(outdir, exist_ok=True)
 
     tmpdir = tempfile.mkdtemp(prefix="caia_")
+    passthrough = passthrough or []
     ctx = {
         "{in}": in_path, "{out}": out, "{outdir}": outdir,
-        "{stem}": stem, "{tmpdir}": tmpdir,
+        "{stem}": stem, "{tmpdir}": tmpdir, "{args}": passthrough,
     }
     for key, path in TOOLS.items():
         if path is not None:
@@ -138,11 +139,14 @@ def convert(recipe, in_path, out=None, outdir=None, passthrough=None):
 
     templates = templates_of(recipe)
     writes_out = any("{out}" in t for t in templates)
+    # A recipe can place {args} where the tool needs user overrides (e.g. ffmpeg wants them
+    # BEFORE the output file). If it doesn't, we append them to the last command instead.
+    uses_args = any("{args}" in t for t in templates)
 
     try:
         for i, template in enumerate(templates):
             argv = build_argv(template, ctx)
-            if passthrough and i == len(templates) - 1:
+            if passthrough and not uses_args and i == len(templates) - 1:
                 argv += passthrough
             code = run(argv)
             if code != 0:

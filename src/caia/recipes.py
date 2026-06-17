@@ -128,30 +128,38 @@ BUILTIN_RECIPES = [
      "produces": "{stem}.srt", "desc": "Video -> Subtitles .srt (FFmpeg + faster-whisper)"},
 
     # ----------------------------------------------------------------- FFmpeg
+    # These default to HIGH QUALITY. To make a smaller file, override per-run with `--`,
+    # e.g.  caia clip.mp4 --to mp4 -- -crf 28     ({args} sits before {out} so ffmpeg,
+    # which only honours output options placed BEFORE the output file, takes the override).
     {"src": VIDEO_EXTS, "cat": "video", "dst": "mp3", "tool": "ffmpeg",
-     "cmd": "{ffmpeg} -y -i {in} -vn -q:a 2 {out}", "desc": "Video -> MP3 (extract audio)"},
+     "cmd": "{ffmpeg} -y -i {in} -vn -b:a 320k {args} {out}", "desc": "Video -> MP3 (extract audio, 320k)"},
     {"src": VIDEO_EXTS, "cat": "video", "dst": "wav", "tool": "ffmpeg",
-     "cmd": "{ffmpeg} -y -i {in} -vn -ac 1 -ar 16000 {out}", "desc": "Video -> WAV (extract audio)"},
+     "cmd": "{ffmpeg} -y -i {in} -vn -c:a pcm_s16le {args} {out}",
+     "desc": "Video -> WAV (extract audio, lossless, keeps source rate/channels)"},
+    # Two-pass palette = sharp, properly-dithered gif instead of a muddy single-pass one.
     {"src": VIDEO_EXTS, "cat": "video", "dst": "gif", "tool": "ffmpeg",
-     "cmd": "{ffmpeg} -y -i {in} -vf \"fps=12,scale=720:-1:flags=lanczos\" {out}",
-     "desc": "Video -> GIF (12fps, 720px wide)"},
+     "steps": ["{ffmpeg} -y -i {in} -vf \"fps=15,scale=720:-1:flags=lanczos,palettegen\" {tmpdir}/palette.png",
+               "{ffmpeg} -y -i {in} -i {tmpdir}/palette.png -filter_complex \"fps=15,scale=720:-1:flags=lanczos[x];[x][1:v]paletteuse\" {args} {out}"],
+     "desc": "Video -> GIF (15fps, 720px, 2-pass palette = high quality)"},
     {"src": VIDEO_EXTS, "cat": "video", "dst": "mp4", "tool": "ffmpeg",
-     "cmd": "{ffmpeg} -y -i {in} -vcodec libx264 -crf 28 -preset medium {out}",
-     "desc": "Video -> MP4 (re-encode / compress, crf 28)"},
+     "cmd": "{ffmpeg} -y -i {in} -c:v libx264 -crf 18 -preset slow -pix_fmt yuv420p -c:a aac -b:a 192k {args} {out}",
+     "desc": "Video -> MP4 (high quality, crf 18, visually lossless)"},
     {"src": AUDIO_EXTS, "cat": "audio", "dst": "mp3", "tool": "ffmpeg",
-     "cmd": "{ffmpeg} -y -i {in} -q:a 2 {out}", "desc": "Audio -> MP3"},
+     "cmd": "{ffmpeg} -y -i {in} -b:a 320k {args} {out}", "desc": "Audio -> MP3 (320k)"},
     {"src": AUDIO_EXTS, "cat": "audio", "dst": "wav", "tool": "ffmpeg",
-     "cmd": "{ffmpeg} -y -i {in} -ac 1 -ar 16000 {out}", "desc": "Audio -> WAV (16k mono)"},
+     "cmd": "{ffmpeg} -y -i {in} -c:a pcm_s16le {args} {out}",
+     "desc": "Audio -> WAV (lossless, keeps source rate/channels)"},
 
     # -------------------------------------------------------------- ImageMagick
+    # {args} before {out} so overrides apply, e.g.  caia photo.png --to jpg -- -quality 92
     {"src": IMAGE_EXTS, "cat": "image", "dst": "jpg",  "tool": "magick",
-     "cmd": "{magick} {in} {out}", "desc": "Image -> JPG"},
+     "cmd": "{magick} {in} {args} {out}", "desc": "Image -> JPG"},
     {"src": IMAGE_EXTS, "cat": "image", "dst": "png",  "tool": "magick",
-     "cmd": "{magick} {in} {out}", "desc": "Image -> PNG"},
+     "cmd": "{magick} {in} {args} {out}", "desc": "Image -> PNG"},
     {"src": IMAGE_EXTS, "cat": "image", "dst": "webp", "tool": "magick",
-     "cmd": "{magick} {in} {out}", "desc": "Image -> WebP"},
+     "cmd": "{magick} {in} {args} {out}", "desc": "Image -> WebP"},
     {"src": IMAGE_EXTS, "cat": "image", "dst": "pdf",  "tool": "magick",
-     "cmd": "{magick} {in} {out}", "desc": "Image -> PDF"},
+     "cmd": "{magick} {in} {args} {out}", "desc": "Image -> PDF"},
 
     # --------------------------------------------------- Web -> Markdown (stubs)
     # Not wired up (URLs aren't files). Kept as a reminder:

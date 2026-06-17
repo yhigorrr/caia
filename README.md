@@ -165,6 +165,10 @@ src/caia/
 
 ## Notes
 
+- **FFmpeg conversions default to high quality**, not small files: MP4 `crf 18` (visually
+  lossless), MP3 `320k`, WAV lossless at the source rate, GIF via a 2-pass palette. Want a
+  smaller file? Override per run, e.g. `caia clip.mp4 --to mp4 -- -crf 28`. (Recipes put
+  `{args}` before the output so ffmpeg actually honours the override.)
 - **Whisper** runs on CPU with int8 (`--device cpu --compute_type int8`) by default, since
   GPU needs a CUDA `cublas` library. First run downloads the `base` model (~145 MB), then
   it's cached. Override per run: `-- --model medium`.
