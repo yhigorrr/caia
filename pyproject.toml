@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "caia"
+name = "caia-convert"
 version = "0.1.0"
 description = "Convert Any file Into Anything - one command to convert files between formats, a dispatcher over Docling, Calibre, MarkItDown, faster-whisper, FFmpeg and ImageMagick."
 readme = "README.md"
@@ -23,10 +23,10 @@ dependencies = []  # stdlib only; the actual converters are external tools (see 
 [project.scripts]
 caia = "caia.cli:main"
 
-# When you push this somewhere, fill these in so `pip install git+<url>` is discoverable.
-# [project.urls]
-# Homepage = "https://github.com/<you>/caia"
-# Issues   = "https://github.com/<you>/caia/issues"
+[project.urls]
+Homepage = "https://github.com/yhigorrr/caia"
+Repository = "https://github.com/yhigorrr/caia"
+Issues = "https://github.com/yhigorrr/caia/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/caia"]

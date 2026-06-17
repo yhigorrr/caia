@@ -1,0 +1,27 @@
+name: Publish to PyPI
+
+# Releases whenever you push a version tag, e.g.:
+#   git tag v0.1.0 && git push --tags
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: pypi          # must match the "Environment name" set on PyPI
+    permissions:
+      contents: read
+      id-token: write          # REQUIRED for trusted publishing (lets GitHub mint the OIDC token)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Build sdist + wheel
+        run: uv build
+
+      - name: Publish to PyPI (trusted publishing - no token)
+        uses: pypa/gh-action-pypi-publish@release/v1

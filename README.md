@@ -43,11 +43,15 @@ uv tool install --editable .        # global `caia` command, on PATH
 **As an ordinary package (what others do):**
 
 ```bash
-pip install .                       # from a clone of this folder
-pip install git+<repo-url>          # once you've pushed it somewhere
+pip install caia-convert             # from PyPI  (the command is still `caia`)
+uv tool install caia-convert
+pip install .                        # from a clone of this folder
+pip install "git+https://github.com/yhigorrr/caia.git"   # straight from GitHub
 ```
 
-Either way you get a `caia` command. (Requires Python >= 3.11 for stdlib `tomllib`.)
+Either way you get a `caia` command. The PyPI/distribution name is `caia-convert`
+(the short name was too close to existing packages); what you *type* is always `caia`.
+(Requires Python >= 3.11 for stdlib `tomllib`.)
 
 ### Getting the engines
 
