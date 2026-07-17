@@ -14,6 +14,7 @@ tools, picks the right recipe, and runs it.
 
 import os
 import sys
+import glob
 import shlex
 import shutil
 import tempfile
@@ -142,6 +143,9 @@ def convert(recipe, in_path, out=None, outdir=None, passthrough=None):
     # A recipe can place {args} where the tool needs user overrides (e.g. ffmpeg wants them
     # BEFORE the output file). If it doesn't, we append them to the last command instead.
     uses_args = any("{args}" in t for t in templates)
+    # For direct-write recipes, remember any pre-existing output so we can tell a real
+    # conversion from a tool that exits 0 without writing (which would leave a stale file).
+    pre_mtime = os.path.getmtime(out) if (writes_out and os.path.exists(out)) else None
 
     try:
         for i, template in enumerate(templates):
@@ -154,6 +158,13 @@ def convert(recipe, in_path, out=None, outdir=None, passthrough=None):
                 return None
 
         if writes_out:
+            if not os.path.exists(out):
+                print(f"{RED}x finished but expected output not found: {out}{RST}", file=sys.stderr)
+                return None
+            if pre_mtime is not None and os.path.getmtime(out) <= pre_mtime:
+                print(f"{RED}x tool exited 0 but did not write the output (stale file kept): "
+                      f"{out}{RST}", file=sys.stderr)
+                return None
             final = out
         else:
             produced = os.path.join(outdir, recipe.get("produces", f"{stem}.{dst}")
@@ -264,8 +275,10 @@ def print_config():
 USAGE = """\
 caia - convert files between formats.
 
-  caia <file> --to <fmt>        convert
+  caia <file> --to <fmt>        convert one file
   caia <file>                   list targets for that file and pick one
+  caia *.pdf --to md            convert many (glob or several paths)
+  caia <folder> --to md         convert every convertible file in a folder
   caia --list                   show every conversion and tool status
   caia doctor                   report which conversion engines are installed
   caia setup                    install the missing engines (uv / winget)
@@ -273,13 +286,16 @@ caia - convert files between formats.
   caia --version | -h
 
 options:
-  --to <fmt>      target format (e.g. md, pdf, txt, jpg, mp3)
-  --tool <name>   force a specific tool when several can do the job
-  --out <path>    exact output file path
-  --outdir <dir>  output directory (filename keeps the input's stem)
-  --yes           (setup) install without prompting
-  --dry-run       (setup) show the install plan but do nothing
-  -- <args...>    everything after -- is passed straight to the tool
+  --to <fmt>          target format (e.g. md, pdf, txt, jpg, mp3)
+  --tool <name>       force a specific tool when several can do the job
+  --out <path>        exact output file path (single input only)
+  --outdir <dir>      output directory (filename keeps the input's stem)
+  -r, --recursive     recurse into sub-folders (for folder inputs)
+  --delete-original   after a verified conversion, offer to send the source
+                      file(s) to the Recycle Bin (opt-in; asks first)
+  --yes               skip confirmation prompts (setup installs; delete step)
+  --dry-run           (setup) show the install plan but do nothing
+  -- <args...>        everything after -- is passed straight to the tool
 """
 
 
@@ -287,7 +303,8 @@ def parse_args(argv):
     opts = {"to": None, "tool": None, "out": None, "outdir": None,
             "list": False, "config": False, "help": False, "version": False,
             "setup": False, "doctor": False, "yes": False, "dry_run": False,
-            "file": None, "passthrough": []}
+            "recursive": False, "delete_original": False,
+            "inputs": [], "passthrough": []}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -310,6 +327,10 @@ def parse_args(argv):
             opts["yes"] = True
         elif a in ("--dry-run",):
             opts["dry_run"] = True
+        elif a in ("-r", "--recursive"):
+            opts["recursive"] = True
+        elif a in ("--delete-original", "--delete-originals"):
+            opts["delete_original"] = True
         elif a == "--to":
             i += 1; opts["to"] = argv[i]
         elif a == "--tool":
@@ -318,13 +339,177 @@ def parse_args(argv):
             i += 1; opts["out"] = argv[i]
         elif a == "--outdir":
             i += 1; opts["outdir"] = argv[i]
-        elif not a.startswith("-") and opts["file"] is None:
-            opts["file"] = a
+        elif not a.startswith("-"):
+            opts["inputs"].append(a)
         else:
             print(f"{RED}Unknown argument: {a}{RST}", file=sys.stderr)
             sys.exit(2)
         i += 1
     return opts
+
+
+# --------------------------------------------------------------------------- #
+# Batch inputs + delete-original.
+# --------------------------------------------------------------------------- #
+def trash_kind():
+    """Where deleting sends files on this machine, or 'none' if there's no safe way.
+    We NEVER fall back to a permanent delete - a convenience flag must not destroy data."""
+    if os.name == "nt":
+        return "recycle"
+    if sys.platform == "darwin":
+        return "trash"  # via Finder / osascript
+    if shutil.which("gio") or shutil.which("trash"):
+        return "trash"
+    return "none"
+
+
+def send_to_trash(path):
+    """Move a file to the OS recycle bin / trash (recoverable). Returns True on success,
+    False if it couldn't (caller then keeps the file). Never permanently deletes."""
+    path = os.path.abspath(path)
+    try:
+        if os.name == "nt":
+            ps = ("Add-Type -AssemblyName Microsoft.VisualBasic; "
+                  "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile("
+                  "'%s','OnlyErrorDialogs','SendToRecycleBin')" % path.replace("'", "''"))
+            for exe in ("powershell", "pwsh"):
+                if shutil.which(exe):
+                    subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", ps],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return not os.path.exists(path)
+            return False
+        if sys.platform == "darwin":
+            escaped = path.replace("\\", "\\\\").replace('"', '\\"')
+            subprocess.run(["osascript", "-e",
+                            'tell application "Finder" to delete POSIX file "%s"' % escaped],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return not os.path.exists(path)
+        for tool in ("gio", "trash"):
+            if shutil.which(tool):
+                args = ["gio", "trash", "--", path] if tool == "gio" else ["trash", "--", path]
+                subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return not os.path.exists(path)
+        return False  # no trash mechanism - refuse to permanently delete
+    except OSError:
+        return False
+
+
+def expand_inputs(raw_inputs, recursive):
+    """Turn file paths / globs / directories into a de-duplicated list of files.
+    Globs are expanded here too, because Windows shells pass `*.pdf` literally."""
+    files = []
+    for raw in raw_inputs:
+        # Check real file/dir BEFORE globbing, so a literal path containing [ ] ? *
+        # (a valid filename) isn't misinterpreted as a pattern.
+        if os.path.isfile(raw):
+            files.append(raw)
+        elif os.path.isdir(raw):
+            if recursive:
+                for root, _dirs, names in os.walk(raw):
+                    files.extend(os.path.join(root, n) for n in names)
+            else:
+                files.extend(os.path.join(raw, n) for n in sorted(os.listdir(raw))
+                             if os.path.isfile(os.path.join(raw, n)))
+        elif glob.has_magic(raw):
+            files.extend(m for m in glob.glob(raw, recursive=recursive) if os.path.isfile(m))
+        else:
+            files.append(raw)  # a plain path (its non-existence is reported by the caller)
+    seen, out = set(), []
+    for f in files:
+        key = os.path.normcase(os.path.realpath(f))  # realpath: collapse symlinks to the same file
+        if key not in seen:
+            seen.add(key)
+            out.append(f)
+    return out
+
+
+def resolve_recipe(in_path, opts, interactive_ok):
+    """(recipe, error) for one file. recipe is None on error or a cancelled picker."""
+    src_ext = normalise_ext(os.path.splitext(in_path)[1])
+    if not recipes_for(src_ext):
+        return None, f"no conversions known for .{src_ext}"
+    if opts["to"]:
+        recipe = pick_recipe(src_ext, normalise_ext(opts["to"]), opts["tool"])
+        if recipe is None:
+            tool = f" with --tool {opts['tool']}" if opts["tool"] else ""
+            return None, f"no recipe for .{src_ext} -> {opts['to']}{tool}"
+        return recipe, None
+    if interactive_ok:
+        return choose_interactively(src_ext), None
+    return None, f".{src_ext}: --to is required when converting multiple files"
+
+
+def convert_one(in_path, opts, interactive_ok):
+    """Convert a single file; returns the output path or None. Prints its own status."""
+    recipe, err = resolve_recipe(in_path, opts, interactive_ok)
+    if recipe is None:
+        if err:
+            print(f"{RED}x {os.path.basename(in_path)}: {err}{RST}", file=sys.stderr)
+        return None
+    if not recipe_available(recipe):
+        miss = [k for k in tools_needed(recipe) if not TOOLS.get(k)]
+        print(f"{RED}x {os.path.basename(in_path)}: missing {', '.join(miss)}{RST}", file=sys.stderr)
+        for k in miss:
+            print(f"  {DIM}{k}: {HINTS.get(k, '')}{RST}", file=sys.stderr)
+        return None
+    print(f"{DIM}{recipe['desc']}{RST}")
+    return convert(recipe, in_path, out=opts["out"], outdir=opts["outdir"],
+                   passthrough=opts["passthrough"])
+
+
+def delete_originals(pairs, auto):
+    """pairs: list of (in_path, out_path) that converted successfully. Offer to move the
+    originals to the OS trash - but only ones with a real, non-empty, UNIQUELY-owned output
+    at a different path. If there's no trash mechanism, keep everything (never hard-delete)."""
+    # Count outputs so a source whose output is shared by another pair is never deleted
+    # (main() already prevents batch collisions; this is defensive depth for a delete op).
+    counts = {}
+    for _s, out in pairs:
+        if out:
+            counts[os.path.normcase(os.path.realpath(out))] = \
+                counts.get(os.path.normcase(os.path.realpath(out)), 0) + 1
+    victims = []
+    for src, out in pairs:
+        if not (out and os.path.isfile(out) and os.path.getsize(out) > 0):
+            continue
+        out_key = os.path.normcase(os.path.realpath(out))
+        if counts[out_key] > 1:
+            continue  # output shared by >1 input - unsafe to delete any of their sources
+        if out_key == os.path.normcase(os.path.realpath(src)):
+            continue  # in-place conversion - the "original" IS the output
+        victims.append(src)
+    if not victims:
+        return
+
+    kind = trash_kind()
+    if kind == "none":
+        print(f"\n{RED}Not deleting originals: no Recycle Bin / trash tool found "
+              f"(install trash-cli or gio to enable). Kept all {len(victims)}.{RST}",
+              file=sys.stderr)
+        return
+    where = {"recycle": "Recycle Bin", "trash": "Trash"}[kind]
+    print(f"\n{BOLD}Delete {len(victims)} original(s)?{RST} "
+          f"{DIM}(moved to the {where} - recoverable){RST}")
+    for p in victims[:10]:
+        print(f"  {DIM}- {p}{RST}")
+    if len(victims) > 10:
+        print(f"  {DIM}... and {len(victims) - 10} more{RST}")
+    if not auto:
+        print(f"{DIM}Proceed? [y/N]{RST} ", end="", flush=True)
+        try:
+            ans = input().strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            ans = ""
+        if ans not in ("y", "yes"):
+            print("Kept originals.")
+            return
+    moved = 0
+    for p in victims:
+        if send_to_trash(p):
+            moved += 1
+        else:
+            print(f"{RED}x couldn't move to {where} (kept): {p}{RST}", file=sys.stderr)
+    print(f"{GREEN}* moved {moved} original(s) to the {where}{RST}")
 
 
 def main(argv=None):
@@ -344,49 +529,78 @@ def main(argv=None):
     if opts["list"]:
         print_list()
         return 0
-    if not opts["file"]:
+    if not opts["inputs"]:
         print(USAGE)
         return 0
 
-    in_path = opts["file"]
-    if not os.path.isfile(in_path):
-        print(f"{RED}File not found: {in_path}{RST}", file=sys.stderr)
+    files = expand_inputs(opts["inputs"], opts["recursive"])
+    missing = [f for f in files if not os.path.isfile(f)]
+    files = [f for f in files if os.path.isfile(f)]
+    for m in missing:
+        print(f"{RED}File not found: {m}{RST}", file=sys.stderr)
+    if not files:
+        if not missing:
+            print(f"{RED}No files matched.{RST}", file=sys.stderr)
         return 1
 
-    src_ext = normalise_ext(os.path.splitext(in_path)[1])
-    if not recipes_for(src_ext):
-        print(f"{RED}No conversions known for .{src_ext} files.{RST} "
-              f"Run {BOLD}caia --list{RST} to see what's supported, "
-              f"or add a recipe (see {BOLD}caia --config{RST}).", file=sys.stderr)
-        return 1
+    if len(files) > 1:
+        if opts["out"]:
+            print(f"{RED}--out names a single file; use --outdir for multiple inputs.{RST}",
+                  file=sys.stderr)
+            return 2
+        if not opts["to"]:
+            print(f"{RED}Converting multiple files needs --to "
+                  f"(e.g. caia *.pdf --to md).{RST}", file=sys.stderr)
+            return 2
 
-    if opts["to"]:
-        recipe = pick_recipe(src_ext, normalise_ext(opts["to"]), opts["tool"])
-        if recipe is None:
-            print(f"{RED}No recipe for .{src_ext} -> {opts['to']}"
-                  f"{(' with --tool ' + opts['tool']) if opts['tool'] else ''}.{RST}")
-            recipe = choose_interactively(src_ext)
-            if recipe is None:
-                return 1
-    else:
-        recipe = choose_interactively(src_ext)
-        if recipe is None:
-            return 0
+    # In a batch, drop any input whose output would clobber (a) another input's output
+    # (e.g. same-stem files sharing --outdir) or (b) another input's source file. Either
+    # way the conversion would destroy data - and --delete-original would then bin the
+    # wrong source. Skipping is the safe choice.
+    interactive_ok = len(files) == 1
+    skipped = []
+    if len(files) > 1:
+        to = normalise_ext(opts["to"])
+        src_keys = {os.path.normcase(os.path.realpath(f)): f for f in files}
+        claimed, kept = {}, []
+        for f in files:
+            stem = os.path.splitext(os.path.basename(f))[0]
+            base = os.path.abspath(opts["outdir"]) if opts["outdir"] else os.path.dirname(os.path.abspath(f))
+            out_key = os.path.normcase(os.path.realpath(os.path.join(base, f"{stem}.{to}")))
+            self_key = os.path.normcase(os.path.realpath(f))
+            if out_key in src_keys and out_key != self_key:
+                print(f"{RED}x skipping {f}: its output would overwrite "
+                      f"{src_keys[out_key]}{RST}", file=sys.stderr)
+                skipped.append(f)
+            elif out_key in claimed:
+                print(f"{RED}x skipping {f}: its output collides with {claimed[out_key]}{RST}",
+                      file=sys.stderr)
+                skipped.append(f)
+            else:
+                claimed[out_key] = f
+                kept.append(f)
+        files = kept
 
-    if not recipe_available(recipe):
-        miss = [k for k in tools_needed(recipe) if not TOOLS.get(k)]
-        print(f"{RED}Can't run this conversion - missing: {', '.join(miss)}{RST}", file=sys.stderr)
-        for k in miss:
-            print(f"  {DIM}{k}: {HINTS.get(k, '')}{RST}", file=sys.stderr)
-        return 1
+    results = []  # (in_path, out_or_None)
+    for f in files:
+        out = convert_one(f, opts, interactive_ok)
+        results.append((f, out))
+        if out:
+            print(f"{GREEN}* {out}{RST}")
 
-    print(f"{DIM}{recipe['desc']}{RST}")
-    final = convert(recipe, in_path, out=opts["out"], outdir=opts["outdir"],
-                    passthrough=opts["passthrough"])
-    if final:
-        print(f"{GREEN}* {final}{RST}")
-        return 0
-    return 1
+    ok = [(f, o) for f, o in results if o]
+    failed = [f for f, o in results if not o]
+    total = len(results) + len(skipped)
+    if total > 1:
+        extra = ([f"{len(failed)} failed"] if failed else []) + \
+                ([f"{len(skipped)} skipped"] if skipped else [])
+        tail = f" {RED}({', '.join(extra)}){RST}" if extra else ""
+        print(f"\n{BOLD}{len(ok)}/{total} converted{RST}{tail}")
+
+    if opts["delete_original"]:
+        delete_originals(ok, opts["yes"])
+
+    return 1 if (failed or skipped) else 0
 
 
 if __name__ == "__main__":

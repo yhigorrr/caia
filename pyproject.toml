@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "caia-convert"
-version = "0.1.1"
+version = "0.1.2"
 description = "Convert Any file Into Anything - one command to convert files between formats, a dispatcher over Docling, Calibre, MarkItDown, faster-whisper, FFmpeg and ImageMagick."
 readme = "README.md"
 requires-python = ">=3.11"

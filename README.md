@@ -99,17 +99,22 @@ desc = "PDF -> Markdown (Docling)"
 ## Usage
 
 ```
-caia <file> --to <fmt>        convert
+caia <file> --to <fmt>        convert one file
 caia <file>                   list valid targets for that file and pick one
+caia *.pdf --to md            convert many (glob or several paths)
+caia <folder> --to md         convert every convertible file in a folder
 caia --list                   show every conversion and tool status
 caia --config                 show the user config path + a template
 caia --version | -h
 
-  --to <fmt>      target format (md, pdf, txt, jpg, mp3, ...)
-  --tool <name>   force a specific tool when several can do the job
-  --out <path>    exact output file path
-  --outdir <dir>  output directory (filename keeps the input's name)
-  -- <args...>    everything after -- is passed straight to the underlying tool
+  --to <fmt>          target format (md, pdf, txt, jpg, mp3, ...)
+  --tool <name>       force a specific tool when several can do the job
+  --out <path>        exact output file path (single input only)
+  --outdir <dir>      output directory (filename keeps the input's name)
+  -r, --recursive     recurse into sub-folders (folder inputs)
+  --delete-original   after a verified conversion, offer to trash the source(s)
+  --yes               skip confirmation prompts
+  -- <args...>        everything after -- is passed straight to the underlying tool
 ```
 
 Output lands **next to the input** by default. Ad-hoc tool flags via `--`:
@@ -118,6 +123,36 @@ Output lands **next to the input** by default. Ad-hoc tool flags via `--`:
 caia clip.mp4 --to mp4 -- -crf 20        # tighter compression
 caia talk.mp3 --to txt -- --model medium # bigger whisper model for accuracy
 ```
+
+### Batch conversion
+
+Pass a glob, a folder, or several paths. `--to` is required for multiple inputs.
+caia expands globs itself (Windows shells pass `*.pdf` through literally):
+
+```
+caia *.docx --to md                 # every .docx here
+caia ./scans --to md -r             # a folder, recursively
+caia a.png b.png c.png --to webp    # explicit list
+```
+
+Each file converts independently; you get a `2/3 converted` summary. Inputs whose output
+would collide (same target name) or overwrite another input's source are **skipped**, not
+clobbered.
+
+### Deleting originals
+
+`--delete-original` offers, **after each conversion is verified** (output exists and is
+non-empty), to move the source file(s) to the **OS trash - recoverable** (Windows Recycle
+Bin, macOS Finder Trash, Linux `gio`/`trash-cli`). It's opt-in, asks first (use `--yes` to
+skip the prompt), never deletes a source whose conversion failed or whose output was
+skipped, and if no trash mechanism exists it keeps everything rather than hard-deleting.
+
+```
+caia *.png --to webp --delete-original      # convert, then confirm trashing the .png's
+```
+
+Most conversions are lossy (pdf→md drops layout, mp4→gif, wav→mp3), so the trash-not-delete
+default is the safety net if a conversion isn't what you wanted.
 
 ## Adding a conversion
 
