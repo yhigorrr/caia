@@ -101,8 +101,9 @@ desc = "PDF -> Markdown (Docling)"
 ```
 caia <file> --to <fmt>        convert one file
 caia <file>                   list valid targets for that file and pick one
+caia *.pdf                    same for a whole batch: pick the format once
 caia *.pdf --to md            convert many (glob or several paths)
-caia <folder> --to md         convert every convertible file in a folder
+caia <folder>                 convert every convertible file in a folder
 caia --list                   show every conversion and tool status
 caia --config                 show the user config path + a template
 caia --version | -h
@@ -112,8 +113,9 @@ caia --version | -h
   --out <path>        exact output file path (single input only)
   --outdir <dir>      output directory (filename keeps the input's name)
   -r, --recursive     recurse into sub-folders (folder inputs)
-  --delete-original   after a verified conversion, offer to trash the source(s)
-  --yes               skip confirmation prompts
+  --delete-original   trash the source(s) after a verified conversion, no prompt
+  --keep              never ask about, never delete the originals
+  --yes               skip confirmation prompts (setup installs)
   -- <args...>        everything after -- is passed straight to the underlying tool
 ```
 
@@ -126,33 +128,49 @@ caia talk.mp3 --to txt -- --model medium # bigger whisper model for accuracy
 
 ### Batch conversion
 
-Pass a glob, a folder, or several paths. `--to` is required for multiple inputs.
-caia expands globs itself (Windows shells pass `*.pdf` through literally):
+Pass a glob, a folder, or several paths - caia expands globs itself (Windows shells pass
+`*.pdf` through literally). Leave `--to` off and it asks, exactly like the single-file
+flow, just once for the whole batch:
 
 ```
-caia *.docx --to md                 # every .docx here
-caia ./scans --to md -r             # a folder, recursively
+caia *.pdf                          # -> "12 .pdf files can become:" -> pick one
+caia *.docx --to md                 # or name the target directly
+caia ./scans -r                     # a folder, recursively
 caia a.png b.png c.png --to webp    # explicit list
 ```
 
-Each file converts independently; you get a `2/3 converted` summary. Inputs whose output
-would collide (same target name) or overwrite another input's source are **skipped**, not
-clobbered.
+Mixed extensions are grouped, so a folder of `.pdf` + `.docx` asks once per type. Each file
+converts independently and you get a `2/3 converted` summary. Inputs whose output would
+collide (same target name) or overwrite another input's source are **skipped**, not clobbered.
 
 ### Deleting originals
 
-`--delete-original` offers, **after each conversion is verified** (output exists and is
-non-empty), to move the source file(s) to the **OS trash - recoverable** (Windows Recycle
-Bin, macOS Finder Trash, Linux `gio`/`trash-cli`). It's opt-in, asks first (use `--yes` to
-skip the prompt), never deletes a source whose conversion failed or whose output was
-skipped, and if no trash mechanism exists it keeps everything rather than hard-deleting.
+At a terminal, caia asks once - right after the format choice - whether to remove the
+sources:
 
 ```
-caia *.png --to webp --delete-original      # convert, then confirm trashing the .png's
+12 .pdf files can become: ... -> 1
+Delete all 12 originals after converting? (to the Recycle Bin - recoverable) [y/N]
 ```
 
-Most conversions are lossy (pdf→md drops layout, mp4→gif, wav→mp3), so the trash-not-delete
-default is the safety net if a conversion isn't what you wanted.
+Answer is **No by default**. Originals are moved to the **OS trash, not erased** (Windows
+Recycle Bin, macOS Finder Trash, Linux `gio`/`trash-cli`), and only ever for conversions
+that were **verified** - output exists, is non-empty, and was freshly written. A file whose
+conversion failed, was skipped, or shares an output with another input is never touched.
+If no trash mechanism exists, caia keeps everything rather than hard-deleting.
+
+To decide up front instead of being asked:
+
+```
+caia *.png --to webp --delete-original   # yes, trash them
+caia *.png --to webp --keep              # no, never ask
+```
+
+Scripts (anything without a terminal on stdin) are never prompted and never delete unless
+`--delete-original` is passed explicitly.
+
+Most conversions are lossy (pdf→md drops layout, mp4→gif, wav→mp3), so trash-not-delete is
+the safety net if a conversion isn't what you wanted.
 
 ## Adding a conversion
 

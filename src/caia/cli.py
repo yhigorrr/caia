@@ -193,11 +193,12 @@ def pick_recipe(src_ext, dst, tool=None):
     return cands[0] if cands else None
 
 
-def choose_interactively(src_ext):
+def choose_interactively(src_ext, count=1):
     cands = recipes_for(src_ext)
     if not cands:
         return None
-    print(f"\n{BOLD}.{src_ext} can become:{RST}")
+    what = f".{src_ext}" if count == 1 else f"{count} .{src_ext} files"
+    print(f"\n{BOLD}{what} can become:{RST}")
     for i, r in enumerate(cands, 1):
         ok = recipe_available(r)
         mark = f"{GREEN}*{RST}" if ok else f"{RED}x{RST}"
@@ -277,8 +278,9 @@ caia - convert files between formats.
 
   caia <file> --to <fmt>        convert one file
   caia <file>                   list targets for that file and pick one
+  caia *.pdf                    same, for a whole batch: pick the format once
   caia *.pdf --to md            convert many (glob or several paths)
-  caia <folder> --to md         convert every convertible file in a folder
+  caia <folder>                 convert every convertible file in a folder
   caia --list                   show every conversion and tool status
   caia doctor                   report which conversion engines are installed
   caia setup                    install the missing engines (uv / winget)
@@ -291,9 +293,10 @@ options:
   --out <path>        exact output file path (single input only)
   --outdir <dir>      output directory (filename keeps the input's stem)
   -r, --recursive     recurse into sub-folders (for folder inputs)
-  --delete-original   after a verified conversion, offer to send the source
-                      file(s) to the Recycle Bin (opt-in; asks first)
-  --yes               skip confirmation prompts (setup installs; delete step)
+  --delete-original   trash the source file(s) after a verified conversion,
+                      without asking (at a terminal caia asks anyway)
+  --keep              never ask, never delete the originals
+  --yes               skip confirmation prompts (setup installs)
   --dry-run           (setup) show the install plan but do nothing
   -- <args...>        everything after -- is passed straight to the tool
 """
@@ -303,7 +306,7 @@ def parse_args(argv):
     opts = {"to": None, "tool": None, "out": None, "outdir": None,
             "list": False, "config": False, "help": False, "version": False,
             "setup": False, "doctor": False, "yes": False, "dry_run": False,
-            "recursive": False, "delete_original": False,
+            "recursive": False, "delete_original": False, "keep": False,
             "inputs": [], "passthrough": []}
     i = 0
     while i < len(argv):
@@ -331,6 +334,8 @@ def parse_args(argv):
             opts["recursive"] = True
         elif a in ("--delete-original", "--delete-originals"):
             opts["delete_original"] = True
+        elif a in ("--keep", "--keep-originals", "--no-delete"):
+            opts["keep"] = True
         elif a == "--to":
             i += 1; opts["to"] = argv[i]
         elif a == "--tool":
@@ -423,38 +428,65 @@ def expand_inputs(raw_inputs, recursive):
     return out
 
 
-def resolve_recipe(in_path, opts, interactive_ok):
-    """(recipe, error) for one file. recipe is None on error or a cancelled picker."""
-    src_ext = normalise_ext(os.path.splitext(in_path)[1])
-    if not recipes_for(src_ext):
-        return None, f"no conversions known for .{src_ext}"
-    if opts["to"]:
-        recipe = pick_recipe(src_ext, normalise_ext(opts["to"]), opts["tool"])
-        if recipe is None:
-            tool = f" with --tool {opts['tool']}" if opts["tool"] else ""
-            return None, f"no recipe for .{src_ext} -> {opts['to']}{tool}"
-        return recipe, None
-    if interactive_ok:
-        return choose_interactively(src_ext), None
-    return None, f".{src_ext}: --to is required when converting multiple files"
-
-
-def convert_one(in_path, opts, interactive_ok):
-    """Convert a single file; returns the output path or None. Prints its own status."""
-    recipe, err = resolve_recipe(in_path, opts, interactive_ok)
-    if recipe is None:
-        if err:
-            print(f"{RED}x {os.path.basename(in_path)}: {err}{RST}", file=sys.stderr)
-        return None
+def convert_one(in_path, recipe, opts, show_desc=True):
+    """Convert a single file with an already-resolved recipe. Returns the output or None."""
     if not recipe_available(recipe):
         miss = [k for k in tools_needed(recipe) if not TOOLS.get(k)]
         print(f"{RED}x {os.path.basename(in_path)}: missing {', '.join(miss)}{RST}", file=sys.stderr)
         for k in miss:
             print(f"  {DIM}{k}: {HINTS.get(k, '')}{RST}", file=sys.stderr)
         return None
-    print(f"{DIM}{recipe['desc']}{RST}")
+    if show_desc:
+        print(f"{DIM}{recipe['desc']}{RST}")
     return convert(recipe, in_path, out=opts["out"], outdir=opts["outdir"],
                    passthrough=opts["passthrough"])
+
+
+def plan_recipes(files, opts):
+    """Decide the recipe for every input, grouped by source extension. Uses the interactive
+    picker (once per extension) when --to wasn't given. Returns {file: recipe} - files whose
+    group was cancelled or unresolvable are simply absent."""
+    groups = {}
+    for f in files:
+        groups.setdefault(normalise_ext(os.path.splitext(f)[1]), []).append(f)
+
+    plan = {}
+    for ext, members in groups.items():
+        if not recipes_for(ext):
+            print(f"{RED}x skipping {len(members)} .{ext} file(s): "
+                  f"no conversions known for .{ext}{RST}", file=sys.stderr)
+            continue
+        if opts["to"]:
+            recipe = pick_recipe(ext, normalise_ext(opts["to"]), opts["tool"])
+            if recipe is None:
+                tool = f" with --tool {opts['tool']}" if opts["tool"] else ""
+                print(f"{RED}x skipping {len(members)} .{ext} file(s): "
+                      f"no recipe for .{ext} -> {opts['to']}{tool}{RST}", file=sys.stderr)
+                continue
+        else:
+            # No --to: ask. On EOF (piped/scripted input) the picker returns None and
+            # we simply skip the group rather than guessing a target format.
+            recipe = choose_interactively(ext, len(members))
+            if recipe is None:
+                continue
+        for f in members:
+            plan[f] = recipe
+    return plan
+
+
+def ask_delete_originals(count):
+    """Up-front question: should the sources be trashed once converted? Default No."""
+    kind = trash_kind()
+    if kind == "none":
+        return False
+    where = {"recycle": "Recycle Bin", "trash": "Trash"}[kind]
+    noun = "original" if count == 1 else f"all {count} originals"
+    print(f"{DIM}Delete {noun} after converting? "
+          f"(to the {where} - recoverable) [y/N]{RST} ", end="", flush=True)
+    try:
+        return input().strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        return False
 
 
 def delete_originals(pairs, auto):
@@ -488,8 +520,10 @@ def delete_originals(pairs, auto):
               file=sys.stderr)
         return
     where = {"recycle": "Recycle Bin", "trash": "Trash"}[kind]
-    print(f"\n{BOLD}Delete {len(victims)} original(s)?{RST} "
-          f"{DIM}(moved to the {where} - recoverable){RST}")
+    header = (f"{BOLD}Moving {len(victims)} original(s) to the {where}:{RST}" if auto
+              else f"{BOLD}Delete {len(victims)} original(s)?{RST} "
+                   f"{DIM}(moved to the {where} - recoverable){RST}")
+    print(f"\n{header}")
     for p in victims[:10]:
         print(f"  {DIM}- {p}{RST}")
     if len(victims) > 10:
@@ -543,30 +577,30 @@ def main(argv=None):
             print(f"{RED}No files matched.{RST}", file=sys.stderr)
         return 1
 
-    if len(files) > 1:
-        if opts["out"]:
-            print(f"{RED}--out names a single file; use --outdir for multiple inputs.{RST}",
-                  file=sys.stderr)
-            return 2
-        if not opts["to"]:
-            print(f"{RED}Converting multiple files needs --to "
-                  f"(e.g. caia *.pdf --to md).{RST}", file=sys.stderr)
-            return 2
+    if len(files) > 1 and opts["out"]:
+        print(f"{RED}--out names a single file; use --outdir for multiple inputs.{RST}",
+              file=sys.stderr)
+        return 2
 
-    # In a batch, drop any input whose output would clobber (a) another input's output
-    # (e.g. same-stem files sharing --outdir) or (b) another input's source file. Either
-    # way the conversion would destroy data - and --delete-original would then bin the
-    # wrong source. Skipping is the safe choice.
-    interactive_ok = len(files) == 1
+    # Decide the target format for every input first (one picker per extension when
+    # --to wasn't given), so the whole run is planned before anything is written.
+    plan = plan_recipes(files, opts)
+    if not plan:
+        return 0 if not opts["to"] else 1
+    files = [f for f in files if f in plan]
+
+    # Drop any input whose output would clobber (a) another input's output (e.g. same-stem
+    # files sharing --outdir) or (b) another input's source file. Either would destroy data,
+    # and deleting originals afterwards would then bin the wrong source.
     skipped = []
     if len(files) > 1:
-        to = normalise_ext(opts["to"])
         src_keys = {os.path.normcase(os.path.realpath(f)): f for f in files}
         claimed, kept = {}, []
         for f in files:
             stem = os.path.splitext(os.path.basename(f))[0]
             base = os.path.abspath(opts["outdir"]) if opts["outdir"] else os.path.dirname(os.path.abspath(f))
-            out_key = os.path.normcase(os.path.realpath(os.path.join(base, f"{stem}.{to}")))
+            out_key = os.path.normcase(os.path.realpath(
+                os.path.join(base, f"{stem}.{plan[f]['dst']}")))
             self_key = os.path.normcase(os.path.realpath(f))
             if out_key in src_keys and out_key != self_key:
                 print(f"{RED}x skipping {f}: its output would overwrite "
@@ -581,9 +615,23 @@ def main(argv=None):
                 kept.append(f)
         files = kept
 
+    # Ask about the originals up front, right after the format choice - unless a flag
+    # already settled it, or we're not attached to a terminal (scripts never get asked).
+    if opts["keep"]:
+        want_delete = False
+    elif opts["delete_original"]:
+        want_delete = True
+    elif sys.stdin.isatty() and files:
+        want_delete = ask_delete_originals(len(files))
+    else:
+        want_delete = False
+
     results = []  # (in_path, out_or_None)
+    last_desc = None
     for f in files:
-        out = convert_one(f, opts, interactive_ok)
+        show = plan[f]["desc"] != last_desc  # only re-announce when the recipe changes
+        last_desc = plan[f]["desc"]
+        out = convert_one(f, plan[f], opts, show_desc=show)
         results.append((f, out))
         if out:
             print(f"{GREEN}* {out}{RST}")
@@ -597,8 +645,9 @@ def main(argv=None):
         tail = f" {RED}({', '.join(extra)}){RST}" if extra else ""
         print(f"\n{BOLD}{len(ok)}/{total} converted{RST}{tail}")
 
-    if opts["delete_original"]:
-        delete_originals(ok, opts["yes"])
+    if want_delete:
+        # Already consented; list what's going and do it (only verified conversions).
+        delete_originals(ok, auto=True)
 
     return 1 if (failed or skipped) else 0
 
