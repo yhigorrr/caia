@@ -24,7 +24,7 @@ command so you passively re-learn the incantations. The conversions it drives:
 | **Calibre** (`ebook-convert`) | EPUB -> pdf / docx / txt / htmlz / azw3 / mobi / md |
 | **MarkItDown** | docx / pptx / xlsx / html -> md |
 | **faster-whisper** (via `uvx`) | audio & video -> txt / srt / vtt / json |
-| **FFmpeg** | video/audio -> mp3 / wav / gif / mp4 |
+| **FFmpeg** | video/audio -> mp3 / wav / gif / mp4; `.ts`/`.m2ts`/`.mts` -> mp4 (lossless remux) |
 | **ImageMagick** | image -> jpg / png / webp / pdf |
 
 The converters are *external programs*, not pip dependencies - install the ones you need
@@ -222,6 +222,11 @@ src/caia/
   lossless), MP3 `320k`, WAV lossless at the source rate, GIF via a 2-pass palette. Want a
   smaller file? Override per run, e.g. `caia clip.mp4 --to mp4 -- -crf 28`. (Recipes put
   `{args}` before the output so ffmpeg actually honours the override.)
+- **Transport streams** (`.ts`, `.m2ts`, `.mts` - camcorder footage, PVR/DVB recordings, HLS
+  segments) convert to MP4 by **remuxing**, not re-encoding: the H.264/AAC streams are copied
+  bit-for-bit into an MP4 container, so it's lossless and takes a fraction of a second. If a
+  file has MP4-incompatible audio, force a real re-encode:
+  `caia clip.ts --to mp4 -- -c:v libx264 -crf 18 -c:a aac`.
 - **Whisper** runs on CPU with int8 (`--device cpu --compute_type int8`) by default, since
   GPU needs a CUDA `cublas` library. First run downloads the `base` model (~145 MB), then
   it's cached. Override per run: `-- --model medium`.

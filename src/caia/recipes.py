@@ -42,7 +42,10 @@ so you can pass tool-specific flags ad hoc:
 
 IMAGE_EXTS = ["png", "jpg", "jpeg", "tiff", "tif", "webp", "bmp", "gif", "heic"]
 AUDIO_EXTS = ["mp3", "wav", "m4a", "flac", "aac", "ogg", "opus", "wma"]
-VIDEO_EXTS = ["mp4", "mkv", "mov", "webm", "avi", "m4v"]
+# Transport streams (camcorders, DVB/PVR recordings, HLS segments). Listed separately
+# because they remux into MP4 losslessly - see the TS -> MP4 recipe below.
+STREAM_EXTS = ["ts", "m2ts", "mts", "tsv"]
+VIDEO_EXTS = ["mp4", "mkv", "mov", "webm", "avi", "m4v"] + STREAM_EXTS
 
 BUILTIN_RECIPES = [
     # ------------------------------------------------------------------ Docling
@@ -126,6 +129,16 @@ BUILTIN_RECIPES = [
      "steps": ["{ffmpeg} -y -i {in} -vn -ac 1 -ar 16000 {tmpdir}/{stem}.wav",
                "{whisper} {tmpdir}/{stem}.wav --model base --device cpu --compute_type int8 --output_format srt --output_dir {outdir}"],
      "produces": "{stem}.srt", "desc": "Video -> Subtitles .srt (FFmpeg + faster-whisper)"},
+
+    # ------------------------------------------------- Container remux (lossless)
+    # A .ts transport stream almost always already holds H.264/AAC, so going to MP4 is
+    # just a container swap: no re-encode, no quality loss, near-instant. This must come
+    # BEFORE the generic video -> mp4 recipe below so it wins the tie.
+    # If a particular file has MP4-incompatible audio (e.g. MP2), force a real re-encode:
+    #   caia clip.ts --to mp4 -- -c:v libx264 -crf 18 -c:a aac
+    {"src": STREAM_EXTS, "cat": "video", "dst": "mp4", "tool": "ffmpeg",
+     "cmd": "{ffmpeg} -y -i {in} -c copy -movflags +faststart {args} {out}",
+     "desc": "TS -> MP4 (lossless remux, no re-encode)"},
 
     # ----------------------------------------------------------------- FFmpeg
     # These default to HIGH QUALITY. To make a smaller file, override per-run with `--`,
